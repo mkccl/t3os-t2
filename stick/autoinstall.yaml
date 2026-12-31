@@ -45,7 +45,7 @@ drivers: {install: false}
 oem: {install: false}
 # Only t3os.erase may overwrite partitions or filesystem signatures.
 early-commands:
-  - sh /cdrom/t3os/early.sh
+  - sh /cdrom/t3os/early.sh@PROFILE@
 late-commands:
   - sh /cdrom/t3os/late.sh
 # Says in plain words what broke. screen.sh draws all screens of the install.

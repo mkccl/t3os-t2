@@ -124,6 +124,18 @@ class StampTests(unittest.TestCase):
             file.write("# edited\n")
         self.assertTrue(self.build(tree)[0]["modified"])
 
+    def test_a_release_can_build_the_t2_installer_and_tracks_its_probe(self):
+        tree = self.unpack()
+        self.env["T3OS_T2"] = "1"
+        line, iso, _ = self.build(tree)
+        self.assertFalse(line["modified"])
+        self.assertTrue(iso.endswith("-t2.iso"))
+        probe = tree / "t2/detect.py"
+        self.assertEqual(probe.read_bytes(), (tree / "stick/.cache/stage/t3os/t2/detect.py").read_bytes())
+        with probe.open("a") as source:
+            source.write("\n# edited\n")
+        self.assertTrue(self.build(tree)[0]["modified"])
+
     def test_removing_a_release_file_marks_the_build_modified(self):
         tree = self.unpack()
         rel = "stick/root/etc/gtk-3.0/settings.ini"

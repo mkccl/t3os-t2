@@ -62,6 +62,7 @@ and do not follow `T3OS_HOME`.
 | `T3OS_INSTALL_PING` | `0` turns off the [anonymous ping](../docs/security.md#what-t3os-sends) after the install. `DO_NOT_TRACK=1` does too | `1` |
 | `T3OS_HOME` | Folder for the SSH host key, `known_hosts`, `secrets/` and `vnc-password`. Export it, do not set it only in the file | `~/.config/t3os` |
 | `T3OS_LAYER` | A [package layer](#package-layer) that you built, or `none` | The one of the release |
+| `T3OS_T2` | Set to `1` for this fork's [Intel Mac T2 installer](../t2/README.md#build-a-t2-installer). The ISO works only on matching T2 Macs and still installs to a whole disk. | `0` |
 
 ## What it installs
 

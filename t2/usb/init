@@ -1,0 +1,18 @@
+#!/usr/bin/busybox sh
+# shellcheck shell=dash
+# PID 1 in the diagnostic initramfs only. No disk, network or installer setup.
+[ "$$" = 1 ] && [ -f /t2-live.pyz ] || exit 1
+bb=/usr/bin/busybox
+"$bb" mount -t devtmpfs -o ro,nosuid,noexec devtmpfs /dev
+exec </dev/null >/dev/tty1 2>&1
+printf '\033c\033[?25l\033[1;36mT2 Mac hardware check\033[0m\n\n'
+if "$bb" mount -t sysfs -o ro,nodev,nosuid,noexec sysfs /sys; then
+    /usr/bin/python3.14 -IBS /t2-live.pyz
+else
+    echo "Inconclusive. Linux hardware information unavailable."
+fi
+echo
+echo "Identifiers only. No install or driver test."
+echo "Take a photo. Automatic shutdown in 2 minutes."
+"$bb" sleep 120
+"$bb" poweroff -f

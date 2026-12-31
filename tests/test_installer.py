@@ -12,12 +12,13 @@ import unittest
 from pathlib import Path
 
 STICK = Path(__file__).resolve().parents[1] / "stick"
-GUARD = (STICK / "early.sh").read_text().replace("/proc/cmdline", "/dev/stdin") \
+GUARD = (STICK / "early.sh").read_text().replace("/proc/cmdline", '"$sys/cmdline"') \
+    .replace("/cdrom/t3os/t2/live.py", '"$sys/live.py"').replace("/sys/module/applesmc", '"$sys/applesmc"') \
     .replace("/autoinstall.yaml", '"$answers"').replace("/sys/block", "$sys").replace("/sys/dev/block", "$sys/dev/block") \
     .replace("sh /cdrom/t3os/screen.sh", ":").replace("/run/t3os/disk", "$sys/disk")
 # $full is the disk with data, and $layout says what is on it.
 PROBES = r"""
-udevadm() { :; }
+udevadm() { [ "$settles" = yes ]; }
 findmnt() { [ "$2 $3" = "MAJ:MIN /cdrom" ] && echo "  $boot"; }
 lsblk() {
     case "$1 $2" in
@@ -45,7 +46,8 @@ USB_SSD = "sdd disk 2000000000000 0 usb"
 
 
 class DiskGuardTests(unittest.TestCase):
-    def install(self, *disks, flag="t3os.auto", full="", layout="partitions", boot="8:1", stick=STICK_DISK, room=""):
+    def install(self, *disks, flag="t3os.auto", full="", layout="partitions", boot="8:1", stick=STICK_DISK, room="",
+                t2=None, smc=False, settles=True):
         """The disk that early.sh gives to the installer, or its message when it stops."""
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp, "autoinstall.yaml")
@@ -62,10 +64,19 @@ class DiskGuardTests(unittest.TestCase):
             for number, device in (("8:0", sda), ("8:1", sda / "sda1"), ("252:0", ventoy)):
                 Path(tmp, "dev/block", number).symlink_to(device)
             Path(tmp, "sda").symlink_to(sda)
+            Path(tmp, "cmdline").write_text(f"autoinstall {flag}\n")
+            args = ["sh", "-c", PROBES + GUARD, "early.sh"]
+            if t2 is not None:
+                args.append("t2")
+                # The actual probe has its own synthetic DMI and PCI tests.
+                Path(tmp, "live.py").write_text(f"raise SystemExit({t2})\n")
+            if smc:
+                Path(tmp, "applesmc").mkdir()
             result = subprocess.run(
-                ["sh", "-c", PROBES + GUARD], input=f"autoinstall {flag} ---\n", text=True, capture_output=True,
+                args, text=True, capture_output=True,
                 env={"disks": "\n".join((stick, *disks)), "full": full, "layout": layout, "boot": boot,
-                     "answers": str(config), "sys": tmp, "room": room, "PATH": os.environ["PATH"]})
+                     "answers": str(config), "sys": tmp, "room": room, "PATH": os.environ["PATH"],
+                     "settles": "yes" if settles else "no"})
             before, after = (path.read_text() for path in (STICK / "autoinstall.yaml", config))
             if result.returncode:
                 self.assertEqual(after, before, "stopped, but the installer has a disk")
@@ -74,6 +85,33 @@ class DiskGuardTests(unittest.TestCase):
             self.assertEqual(after.replace("nvram: false", "nvram: true"), before.replace("@DISK@", f"/dev/{disk}"))
             self.assertEqual("update_nvram: false" in after, Path(tmp, "read-only").exists())
             return disk + " without a boot entry" * ("update_nvram: true" not in after)
+
+    def test_t2_checks_must_pass_before_selecting_even_an_erase_target(self):
+        boot = "modprobe.blacklist=applesmc --- quiet modprobe.blacklist=applesmc"
+        for choice in ("t3os.auto", "t3os.erase"):
+            flag = f"{choice} {boot}"
+            for status in (1, 2):
+                self.assertIn("T2-HARDWARE", self.install(NVME, flag=flag, t2=status))
+            self.assertIn("T2-SMC", self.install(NVME, flag=flag, t2=0, smc=True))
+            for edited in ("modprobe.blacklist=applesmc --- quiet", "--- quiet modprobe.blacklist=applesmc",
+                           "t3os.erase " + boot, "-- " + boot, boot + " --- quiet"):
+                self.assertIn("T2-SMC", self.install(NVME, flag=f"{choice} {edited}", t2=0))
+            self.assertIn("T2-UDEV", self.install(NVME, flag=flag, t2=0, settles=False))
+            self.assertEqual(self.install(NVME, flag=flag, t2=0), "nvme0n1")
+        for flag in (boot, boot + " t3os.erase", "t3os.auto t3os.erase " + boot):
+            self.assertIn("T2-SMC", self.install(NVME, flag=flag, t2=0, full="nvme0n1"))
+        # A normal stick retains its existing device and driver policy.
+        self.assertEqual(self.install(NVME, smc=True, settles=False), "nvme0n1")
+
+    def test_t2_mode_preserves_all_disk_guards(self):
+        boot = "modprobe.blacklist=applesmc --- quiet modprobe.blacklist=applesmc"
+        auto, erase = "t3os.auto " + boot, "t3os.erase " + boot
+        for layout in ("partitions", "filesystem", "unreadable"):
+            self.assertIn("DISK-NOT-EMPTY", self.install(NVME, flag=auto, t2=0, full="nvme0n1", layout=layout))
+        self.assertIn("SEVERAL-DISKS", self.install(NVME, SSD, flag=erase, t2=0))
+        self.assertIn("BOOT-DRIVE-UNKNOWN", self.install(NVME, flag=erase, t2=0, boot=""))
+        self.assertIn("NO-DISK", self.install(USB_SSD, flag=erase, t2=0))
+        self.assertEqual(self.install(NVME, flag=erase, t2=0, full="nvme0n1"), "nvme0n1")
 
     def test_a_full_firmware_does_not_stop_the_install_after_the_erase(self):
         for room in ("262044 196328", "262044 4096", "0 0"):  # the last one does not say what is free

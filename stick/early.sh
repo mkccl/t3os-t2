@@ -17,7 +17,38 @@ stop() { # <code> <title> <what is wrong> [<what to do>]...
 describe() { echo "/dev/$1 ($(lsblk -dno SIZE,MODEL "/dev/$1" | awk '{ $1 = $1; print }'))"; }
 
 draw step 1
-udevadm settle -t 30 || true
+if [ "${1:-}" = t2 ]; then
+  # The T2 profile comes from the ISO, independently of any edited boot arguments.
+  # Stop before assigning @DISK@, even if ERASE was selected.
+  python3 -B /cdrom/t3os/t2/live.py || stop T2-HARDWARE "CANNOT CONFIRM A T2 MAC" \
+    "Linux must see both a known Apple T2 model and the T2 PCI bridge." \
+    "Check the Mac with the diagnostic USB. Use the standard installer on other PCs."
+  # Verify both sides of Ubuntu's separator and exactly one install choice.
+  # An edited entry with both auto and erase must never select ERASE.
+  if [ -e /sys/module/applesmc ] || ! awk '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i == "--") invalid = 1
+        if ($i == "---") separators++
+        if ($i == "modprobe.blacklist=applesmc") blocked[separators + 0] = 1
+        if ($i == "t3os.auto" || $i == "t3os.erase") {
+          if (separators) invalid = 1
+          choices++
+        }
+      }
+    }
+    END {exit !(separators == 1 && blocked[0] && blocked[1] && choices == 1 && !invalid)}
+  ' /proc/cmdline; then
+    stop T2-SMC "CANNOT CONFIRM THE T2 BOOT OPTIONS" \
+      "The installer needs one disk choice and the applesmc driver disabled." \
+      "Restart with the T2 installer and leave its boot options unchanged."
+  fi
+  udevadm settle -t 30 || stop T2-UDEV "DEVICE SETUP DID NOT FINISH" \
+    "Linux is still waiting for a device. It cannot safely choose the target disk." \
+    "Unplug extra devices and try again. Keep the installer USB connected."
+else
+  udevadm settle -t 30 || true
+fi
 # The drive that the installer runs from. /cdrom can be a partition of it, or a device on
 # top of it: with Ventoy it is /dev/mapper/ventoy, which lsblk does not find. So ask sysfs.
 media=$(readlink -f "/sys/dev/block/$(findmnt -no MAJ:MIN /cdrom | tr -d ' ' | sort -u)") || media=unknown

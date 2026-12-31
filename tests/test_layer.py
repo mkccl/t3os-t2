@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -69,6 +70,68 @@ class LayerTests(unittest.TestCase):
     def urls(self):
         log = self.tmp / "urls"
         return log.read_text().split() if log.exists() else []
+
+    def test_t2_build_checks_the_model_and_preserves_the_two_install_choices(self):
+        (self.tmp / "t2").symlink_to(STICK.parent / "t2")
+        config = self.tmp / "build.env"
+        config.write_text('T3OS_T2=1\nEXTRA_CMDLINE="console=ttyS0"\n')
+        stage = self.cache / "stage"
+        for enabled in (True, False):
+            override = {} if enabled else {"T3OS_T2": "0"}
+            result = self.build(T3OS_CONFIG=str(config), T3OS_LAYER=str(self.tmp / "id.pub"), **override)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            entry = (stage / "grub.cfg").read_text()
+            menu = (stage / "t3os/t2/install.cfg").read_text() if enabled else entry
+            (image,) = self.cache.glob("t3os-*.iso")
+            self.assertEqual(image.name.endswith("-t2.iso"), enabled)
+            commands = [s.split() for s in menu.splitlines() if s.strip().startswith("linux ")]
+            self.assertEqual(len(commands), 2)
+            for i, words in enumerate(commands):
+                self.assertEqual(words.count("---"), 1)
+                split = words.index("---")
+                self.assertEqual([w for w in words if w.startswith("t3os.")], ["t3os.erase" if i else "t3os.auto"])
+                self.assertIn("console=ttyS0", words[:split])
+                self.assertNotIn("console=ttyS0", words[split:])
+                for args in (words[:split], words[split:]):
+                    self.assertEqual(args.count("modprobe.blacklist=applesmc"), int(enabled))
+            profile = (stage / "autoinstall.yaml").read_text()
+            self.assertIn('path: "@DISK@"', profile)
+            self.assertNotIn("@PROFILE@", profile)
+            self.assertNotRegex(entry + menu, r"@[A-Z_]+@")
+            if shutil.which("grub-script-check"):
+                for script in {entry, menu}:
+                    subprocess.run(["grub-script-check"], input=script, text=True, check=True)
+            blacklist = stage / "t3os/root/etc/modprobe.d/90-t3os-t2.conf"
+            if not enabled:
+                self.assertFalse(blacklist.exists())
+                self.assertNotIn("smbios", menu)
+                self.assertNotIn("applesmc", menu)
+                self.assertIn("early.sh\n", profile)
+                self.assertFalse((stage / "t3os/t2").exists())
+            else:
+                self.assertEqual(blacklist.read_text(), "blacklist applesmc\n")
+                self.assertIn("early.sh t2\n", profile)
+                for name in ("live.py", "detect.py", "triage.py"):
+                    self.assertEqual((stage / "t3os/t2" / name).read_bytes(), (self.tmp / "t2" / name).read_bytes())
+                models = runpy.run_path(str(stage / "t3os/t2/detect.py"))["T2_MODELS"]
+                self.assertEqual(set(re.search(r"for model in (.*); do", entry)[1].split()), models)
+                self.assertIn('[ "$t3os_vendor" = "Apple Inc." ]', entry)
+                self.assertIn('[ "$t3os_product" = "$model" ]', entry)
+                self.assertIn('if [ "$t3os_t2" = "yes" ]; then\n    source /t3os/t2/install.cfg', entry)
+                self.assertNotIn("autoinstall", entry)
+                self.assertIn("set timeout=-1", entry)
+                self.assertIn("T2 Macs only", result.stdout)
+
+    def test_t2_option_rejects_bad_values_and_old_erase_workarounds_before_downloading(self):
+        for value in ("", "yes", "2"):
+            result = self.build("fetch", T3OS_T2=value)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("T3OS_T2", result.stderr)
+        for extra in ("t3os.erase", "console=ttyS0 t3os.auto", "--", "modprobe.blacklist=applesmc --- quiet"):
+            result = self.build("fetch", T3OS_T2="1", EXTRA_CMDLINE=extra)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("EXTRA_CMDLINE", result.stderr)
+        self.assertEqual(self.urls(), [])
 
     def test_a_release_downloads_its_own_layer_once(self):
         self.release()

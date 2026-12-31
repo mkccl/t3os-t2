@@ -45,6 +45,13 @@ Everything below this was written by my LLMs, not me.
 
 ## Start
 
+> [!IMPORTANT]
+> **Intel Mac with an Apple T2 chip?** This fork has an experimental
+> [T2 installer](t2/README.md#build-a-t2-installer). Build it from this checkout.
+> The setup command below downloads upstream t3os. Installing erases the entire
+> target disk, including macOS. For hardware identification alone, use the
+> [read-only USB check](t2/usb/README.md).
+
 **This erases the spare PC.** Open a coding agent on your own computer: T3 Code, Claude Code or
 Codex. Paste this:
 

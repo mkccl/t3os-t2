@@ -21,6 +21,7 @@
 #   T3CODE_CHANNEL                stable (default), nightly, or preview
 #   T3OS_INSTALL_PING             0: the box does not count itself after the install
 #                                 (docs/security.md). DO_NOT_TRACK=1 does the same.
+#   T3OS_T2                       1: build a USB for Intel Macs with T2 only.
 #   WIFI_SSID, WIFI_PASS_FILE     Wi-Fi. WIFI_PASS also works, but keep
 #                                 secrets out of command lines.
 #   TS_AUTHKEY_FILE, TS_TAGS      Tailscale: an auth key (tskey-auth-...) or an
@@ -37,7 +38,7 @@
 #                                 release downloads its own. A file name uses that file instead,
 #                                 and `none` builds without one.
 #
-# Output: stick/.cache/t3os-<version>-<commit>.iso. It holds the Wi-Fi password,
+# Output: stick/.cache/t3os-<version>-<commit>[-t2].iso. It holds the Wi-Fi password,
 # the Tailscale key, the console password hash, and the SSH host key, so keep the stick
 # private. .cache/ stays out of git.
 # EXTRA_CMDLINE adds kernel flags, for example console=ttyS0 for a VM test.
@@ -58,26 +59,30 @@ fail() { echo "build: $*" >&2; exit 1; }
 # In a clone, ask Git. A box without a commit could never say where it came from,
 # so stop when there is none.
 root=$(cd "$here/.." && pwd)
+t2_files=("$root"/t2/{detect,live,triage}.py)
 field_of() { sed -n "s/^$1=//p" "$root/VERSION" 2>/dev/null || true; }
 version=$(field_of version) release_stage=$(field_of stage) commit=$(field_of commit)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $release_stage =~ ^[a-z]*$ ]] || fail "no version in $root/VERSION"
 if [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
   # All files of a tarball have the same date, so an edited file is newer.
-  changes=$(find "$here" "$root"/{bin,docs,README.md,UPDATING.md} -name .cache -prune -o -type f ! -name .DS_Store -newer "$root/VERSION" -print)
+  sources=("$here" "$root"/{bin,docs,README.md,UPDATING.md})
+  for file in "${t2_files[@]}"; do
+    [[ ! -f $file ]] || sources+=("$file")
+  done
+  changes=$(find "${sources[@]}" -name .cache -prune -o -type f ! -name .DS_Store -newer "$root/VERSION" -print)
   # A release before 0.0.9 has no build-files.
   while IFS= read -r -d '' file; do
     [[ -e $root/$file || -L $root/$file ]] || changes+=${changes:+$'\n'}"$root/$file (missing)"
   done < <(cat "$root/build-files" 2>/dev/null)
 elif prefix=$(git -C "$root" rev-parse --show-prefix 2>/dev/null) && [[ -z $prefix ]]; then
   commit=$(git -C "$root" rev-parse HEAD)
-  changes=$(git -C "$root" status --porcelain -- stick bin docs README.md UPDATING.md VERSION)
+  changes=$(git -C "$root" status --porcelain -- stick bin docs "${t2_files[@]}" README.md UPDATING.md VERSION)
 else
   fail "cannot tell which commit $root is. Use a release (https://github.com/pingdotgg/t3os/releases) or a Git clone"
 fi
 modified=$([[ -z $changes ]] && echo false || echo true)
 name=t3os-$version${release_stage:+-$release_stage}-${commit:0:7}
 [[ $modified == false ]] || name+=-modified
-out=${OUT_ISO:-$cache/$name.iso}
 
 # check_sha 256|512 reads "<hash>  <file>". The coreutils tools are about 4 times faster than
 # shasum, and Fedora has no shasum. The sha256sum of macOS does not know --quiet.
@@ -161,7 +166,7 @@ allowed = {
     "GITHUB_USER", "SSH_KEYS_FILE", "T3OS_USER", "T3OS_NAME", "T3OS_HOSTNAME",
     "T3OS_HOSTNAME_PREFIX", "T3OS_TIMEZONE", "T3OS_PASSWORD_HASH", "T3CODE_CHANNEL",
     "WIFI_SSID", "WIFI_PASS_FILE", "WIFI_PASS", "TS_AUTHKEY_FILE", "TS_AUTHKEY",
-    "TS_TAGS", "T3OS_HOME", "EXTRA_CMDLINE", "T3OS_INSTALL_PING", "DO_NOT_TRACK", "T3OS_LAYER",
+    "TS_TAGS", "T3OS_HOME", "EXTRA_CMDLINE", "T3OS_INSTALL_PING", "DO_NOT_TRACK", "T3OS_LAYER", "T3OS_T2",
 }
 # Two ways to give the same setting: one in the environment also wins over the other in the file.
 pairs = [("SSH_KEYS_FILE", "GITHUB_USER"), ("T3OS_HOSTNAME", "T3OS_HOSTNAME_PREFIX"),
@@ -192,6 +197,16 @@ PY
     [[ -z $setting ]] || declare "$setting"
   done <<<"$config"
 fi
+t2=${T3OS_T2-0}
+[[ $t2 == 0 || $t2 == 1 ]] || fail "T3OS_T2 must be 0 or 1"
+if [[ $t2 == 1 ]]; then
+  name+=-t2
+  # Old workarounds for #141 added an extra separator and sometimes forced ERASE.
+  [[ ${EXTRA_CMDLINE:-} != *t3os.erase* && ${EXTRA_CMDLINE:-} != *t3os.auto* &&
+     ! ${EXTRA_CMDLINE:-} =~ (^|[[:space:]])---?([[:space:]]|$) ]] ||
+    fail "T3OS_T2: remove disk selection and -- or --- from EXTRA_CMDLINE. Choose ERASE only at the menu."
+fi
+out=${OUT_ISO:-$cache/$name.iso}
 # After the settings, because T3OS_LAYER can be one of them.
 if [[ ${1:-} == fetch ]]; then
   fetch_iso
@@ -261,6 +276,13 @@ mkdir -p "$stage/t3os/root/usr/local/share/t3os"
 cp -R "$here/root/." "$stage/t3os/root/"
 find "$stage/t3os/root" -name .DS_Store -exec rm -f {} +
 cp "$here/early.sh" "$here/late.sh" "$here/screen.sh" "$stage/t3os/"
+if [[ $t2 == 1 ]]; then
+  echo "build: T2 Macs only. The installer and installed Linux will skip applesmc."
+  mkdir "$stage/t3os/t2"
+  cp "${t2_files[@]}" "$stage/t3os/t2/"
+  # Ubuntu recovery entries omit GRUB_CMDLINE_LINUX_DEFAULT.
+  echo 'blacklist applesmc' >"$stage/t3os/root/etc/modprobe.d/90-t3os-t2.conf"
+fi
 # First boot runs this for the dev tools.
 cp "$here/install-linux-user.sh" "$stage/t3os/root/usr/local/share/t3os/"
 # For the `t3os` command: the doctor, and the guide for a PC that is offline.
@@ -319,11 +341,11 @@ cp "$keys/ssh_host_ed25519_key" "$keys/ssh_host_ed25519_key.pub" "$stage/t3os/"
 } >"$stage/t3os/settings"
 # Any valid hash when there is none: late.sh locks the password then.
 hash=${T3OS_PASSWORD_HASH:-'$6$t3oslocked$U93gyTsCzTbERqNO60rU5PnMWUpYILx2cUWJBeZ0wnRII1qW6Hu/beGK8UmDz0ox0xBFgf8hijKHsNDRkk5y9/'}
-python3 - "$here/autoinstall.yaml" "$user" "${T3OS_NAME:-$user}" "$zone" "$hash" \
+python3 - "$here/autoinstall.yaml" "$user" "${T3OS_NAME:-$user}" "$zone" "$hash" "$t2" \
   >"$stage/autoinstall.yaml" <<'PY'
 import json, sys
-path, user, name, zone, hash = sys.argv[1:]
-text = open(path).read()
+path, user, name, zone, hash, t2 = sys.argv[1:]
+text = open(path).read().replace("@PROFILE@", " t2" if t2 == "1" else "")
 # The installer's YAML parser breaks an emoji that is written as two JSON escapes, so
 # escape only what YAML rejects or reads as a space, as for the Wi-Fi names below.
 escapes = {n: f"\\u{n:04x}" for n in (*range(0x7f, 0xa0), 0xfffe, 0xffff)}
@@ -406,9 +428,28 @@ fi
 
 # The menu starts the install by itself only when the internal disks are empty.
 title=${release/ (/, }
-python3 - "$here/grub.cfg" "${EXTRA_CMDLINE:-}" "${title%)}" >"$stage/grub.cfg" <<'PY'
+python3 - "$here" "${EXTRA_CMDLINE:-}" "${title%)}" "$t2" "$stage" <<'PY'
+import runpy
 import sys
-print(open(sys.argv[1]).read().replace("@EXTRA_CMDLINE@", sys.argv[2]).replace("@RELEASE@", sys.argv[3]), end="")
+from pathlib import Path
+
+here, extra, title, t2, stage = sys.argv[1:]
+menu = Path(here, "grub.cfg").read_text()
+output = Path(stage, "grub.cfg")
+target = ""
+if t2 == "1":
+    # GRUB runs before the first udev probes. Curtin carries options after
+    # the single --- into /etc/default/grub for subsequent boots.
+    models = runpy.run_path(str(Path(stage, "t3os/t2/detect.py")))["T2_MODELS"]
+    guard = Path(here, "t2.cfg").read_text().replace("@MODELS@", " ".join(sorted(models)))
+    output.write_text(guard)
+    output = Path(stage, "t3os/t2/install.cfg")
+    title = "T2, " + title
+    option = "modprobe.blacklist=applesmc"
+    extra = f"{extra} {option}".strip()
+    target = " " + option
+menu = menu.replace("@TARGET_CMDLINE@", target).replace("@RELEASE@", title)
+output.write_text(menu.replace("@EXTRA_CMDLINE@", extra))
 PY
 
 maps=(-map "$stage/autoinstall.yaml" /autoinstall.yaml
